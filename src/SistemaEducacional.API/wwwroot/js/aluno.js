@@ -209,8 +209,15 @@ async function carregarAtividades() {
   }
 
   el.innerHTML = res.data.dados.map(a => `
-    <div class="card mb-2" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 1.5rem">
-      <div>
+    <div class="card mb-2" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:1rem;padding:1rem 1.5rem">
+      <div aria-hidden="true" style="width:48px;height:48px;flex-shrink:0;display:flex;align-items:center;justify-content:center;
+           border-radius:12px;font-size:1.4rem;
+           ${a.jaRealizada
+             ? 'background:rgba(34,200,122,.15);border:1px solid rgba(34,200,122,.3);color:var(--green)'
+             : 'background:var(--purple-soft);border:1px solid var(--border-hi)'}">
+        ${a.jaRealizada ? '✓' : '📝'}
+      </div>
+      <div style="flex:1;min-width:0">
         <div style="font-weight:600;color:var(--text-1);margin-bottom:.2rem">${a.titulo}</div>
         <div class="muted">📚 ${a.materiaNome} · ${a.totalPerguntas} pergunta(s)</div>
       </div>
