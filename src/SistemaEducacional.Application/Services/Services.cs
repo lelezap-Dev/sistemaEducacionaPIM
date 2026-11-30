@@ -81,7 +81,15 @@ public class MateriaService(AppDbContext db)
 {
     // ── Matérias ──────────────────────────────────────────────────
 
-    public async Task<List<MateriaDto>> ListarAsync(string? profCpf = null)
+    /// <summary>
+    /// Indica se o aluno está matriculado em alguma turma da matéria.
+    /// O aluno só enxerga matérias, conteúdos e atividades das suas turmas.
+    /// </summary>
+    public Task<bool> AlunoCursaAsync(string alunoCpf, Guid materiaId) =>
+        db.TurmaAlunos.AnyAsync(ta =>
+            ta.AlunoCpf == alunoCpf && ta.Turma!.MateriaId == materiaId);
+
+    public async Task<List<MateriaDto>> ListarAsync(string? profCpf = null, string? alunoCpf = null)
     {
         var q = db.Materias
             .Include(m => m.Professor)
@@ -90,6 +98,11 @@ public class MateriaService(AppDbContext db)
 
         if (profCpf != null)
             q = q.Where(m => m.ProfessorCpf == profCpf);
+
+        // Aluno: apenas as matérias das turmas em que está matriculado
+        if (alunoCpf != null)
+            q = q.Where(m => db.TurmaAlunos.Any(ta =>
+                ta.AlunoCpf == alunoCpf && ta.Turma!.MateriaId == m.Id));
 
         return await q.Select(m => new MateriaDto(
             m.Id, m.ProfessorCpf,
@@ -140,8 +153,12 @@ public class MateriaService(AppDbContext db)
 
     // ── Conteúdos ─────────────────────────────────────────────────
 
-    public async Task<List<ConteudoDto>> ListarConteudosAsync(Guid materiaId, string? alunoCpf)
+    /// <summary>Retorna null quando o aluno não cursa a matéria.</summary>
+    public async Task<List<ConteudoDto>?> ListarConteudosAsync(Guid materiaId, string? alunoCpf)
     {
+        if (alunoCpf != null && !await AlunoCursaAsync(alunoCpf, materiaId))
+            return null;
+
         var lidos = alunoCpf == null ? new HashSet<Guid>() :
             (await db.LeituraConteudos
                 .Where(l => l.AlunoCpf == alunoCpf)
@@ -204,8 +221,16 @@ public class MateriaService(AppDbContext db)
         return (true, "Conteúdo excluído.");
     }
 
-    public async Task RegistrarLeituraAsync(string alunoCpf, Guid conteudoId)
+    public async Task<bool> RegistrarLeituraAsync(string alunoCpf, Guid conteudoId)
     {
+        var materiaId = await db.Conteudos
+            .Where(c => c.Id == conteudoId)
+            .Select(c => (Guid?)c.MateriaId)
+            .FirstOrDefaultAsync();
+
+        if (materiaId == null || !await AlunoCursaAsync(alunoCpf, materiaId.Value))
+            return false;
+
         if (!await db.LeituraConteudos.AnyAsync(l => l.AlunoCpf == alunoCpf && l.ConteudoId == conteudoId))
         {
             db.LeituraConteudos.Add(new LeituraConteudo
@@ -215,6 +240,7 @@ public class MateriaService(AppDbContext db)
             });
             await db.SaveChangesAsync();
         }
+        return true;
     }
 }
 
@@ -345,6 +371,21 @@ public class TurmaService(AppDbContext db)
 
 public class AtividadeService(AppDbContext db)
 {
+    /// <summary>
+    /// Atividades que o aluno pode ver e responder: as da sua turma ou,
+    /// quando a atividade vale para todas as turmas (TurmaCodigo nulo),
+    /// as de uma matéria que ele cursa.
+    /// </summary>
+    private IQueryable<Atividade> VisiveisParaAluno(IQueryable<Atividade> q, string alunoCpf) =>
+        q.Where(a =>
+            (a.TurmaCodigo != null && db.TurmaAlunos.Any(ta =>
+                ta.AlunoCpf == alunoCpf && ta.TurmaCodigo == a.TurmaCodigo)) ||
+            (a.TurmaCodigo == null && db.TurmaAlunos.Any(ta =>
+                ta.AlunoCpf == alunoCpf && ta.Turma!.MateriaId == a.MateriaId)));
+
+    public Task<bool> AlunoPodeAcessarAsync(string alunoCpf, Guid atividadeId) =>
+        VisiveisParaAluno(db.Atividades.Where(a => a.Id == atividadeId), alunoCpf).AnyAsync();
+
     public async Task<List<AtividadeDto>> ListarAsync(string? materiaId, string? alunoCpf)
     {
         var realizadas = alunoCpf == null ? new HashSet<Guid>() :
@@ -361,6 +402,9 @@ public class AtividadeService(AppDbContext db)
 
         if (materiaId != null && Guid.TryParse(materiaId, out var mid))
             q = q.Where(a => a.MateriaId == mid);
+
+        if (alunoCpf != null)
+            q = VisiveisParaAluno(q, alunoCpf);
 
         return await q.Select(a => new AtividadeDto(
             a.Id, a.MateriaId, a.Materia!.Nome,
@@ -501,7 +545,8 @@ public class AtividadeService(AppDbContext db)
             .Include(a => a.Materia)
             .FirstOrDefaultAsync(a => a.Id == req.AtividadeId);
 
-        if (atividade == null) return (false, "Atividade não encontrada.", null);
+        if (atividade == null || !await AlunoPodeAcessarAsync(alunoCpf, atividade.Id))
+            return (false, "Atividade não encontrada.", null);
 
         int acertos = 0;
         foreach (var resposta in req.Respostas)

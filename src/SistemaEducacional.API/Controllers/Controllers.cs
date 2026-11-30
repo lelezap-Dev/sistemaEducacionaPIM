@@ -127,12 +127,14 @@ public class UsuarioController(UsuarioService svc) : BaseController
 [Authorize]
 public class MateriaController(MateriaService svc) : BaseController
 {
-    // Professores vêem só as suas; outros vêem todas
+    // Professor vê só as suas; aluno, só as das turmas em que está
+    // matriculado; a secretaria vê todas
     [HttpGet]
     public async Task<IActionResult> Listar()
     {
-        var cpf = PerfilLogado == "Professor" ? CpfLogado : null;
-        return Ok(await svc.ListarAsync(cpf));
+        var prof  = PerfilLogado == "Professor" ? CpfLogado : null;
+        var aluno = PerfilLogado == "Aluno"     ? CpfLogado : null;
+        return Ok(await svc.ListarAsync(prof, aluno));
     }
 
     [HttpPost]
@@ -165,7 +167,10 @@ public class MateriaController(MateriaService svc) : BaseController
     public async Task<IActionResult> ListarConteudos(Guid materiaId)
     {
         var aluno = PerfilLogado == "Aluno" ? CpfLogado : null;
-        return Ok(await svc.ListarConteudosAsync(materiaId, aluno));
+        var conteudos = await svc.ListarConteudosAsync(materiaId, aluno);
+        return conteudos != null
+            ? Ok(conteudos)
+            : Erro("Você não está matriculado em turma desta matéria.", 403);
     }
 
     [HttpPost("{materiaId:guid}/conteudos")]
@@ -198,8 +203,9 @@ public class MateriaController(MateriaService svc) : BaseController
     [Authorize(Roles = "Aluno")]
     public async Task<IActionResult> RegistrarLeitura(Guid conteudoId)
     {
-        await svc.RegistrarLeituraAsync(CpfLogado, conteudoId);
-        return Ok("Leitura registrada.");
+        return await svc.RegistrarLeituraAsync(CpfLogado, conteudoId)
+            ? Ok("Leitura registrada.")
+            : Erro("Conteúdo não encontrado.", 404);
     }
 }
 
@@ -285,6 +291,9 @@ public class AtividadeController(AtividadeService svc) : BaseController
     [Authorize(Roles = "Aluno,Professor")]
     public async Task<IActionResult> Detalhe(Guid id)
     {
+        if (PerfilLogado == "Aluno" && !await svc.AlunoPodeAcessarAsync(CpfLogado, id))
+            return Erro("Atividade não encontrada.", 404);
+
         var detalhe = await svc.BuscarDetalheAsync(id);
         return detalhe != null ? Ok(detalhe) : Erro("Atividade não encontrada.", 404);
     }
